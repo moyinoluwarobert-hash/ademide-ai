@@ -1,0 +1,11 @@
+name: ADEMIDE paper cycle
+
+on:
+  workflow_dispatch:
+
+jobs:
+  select-worker-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain safe branch selection
+        run: echo "Select ademide-cloud-paper-worker when manually running this workflow."
