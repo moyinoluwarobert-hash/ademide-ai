@@ -1,148 +1,211 @@
+import os
+import hmac
+from datetime import datetime, timezone
 
-import streamlit as st
+import ccxt
 import pandas as pd
-from auth import setup_needed, create_user, verify_user, logout
-from engine import fetch_market_data, build_signal, load_state, save_state, reset_state, PaperTrader
+import psycopg
+import streamlit as st
+from psycopg.rows import dict_row
 
 st.set_page_config(page_title="ADEMIDE AI", page_icon="◆", layout="wide")
-st.markdown('''
+
+st.markdown("""
 <style>
 [data-testid="stAppViewContainer"]{background:#0b1220}
 [data-testid="stSidebar"]{background:#101a2b}
-.block-container{max-width:1180px;padding:1.4rem 1rem 3rem}
+.block-container{max-width:1240px;padding:1.3rem 1rem 3rem}
 h1,h2,h3,p,label,span{color:#edf3ff}
 [data-testid="stMetric"]{background:#142238;border:1px solid #2a405d;padding:14px;border-radius:14px}
 [data-testid="stMetricLabel"]{color:#b7c7dc!important}
 [data-testid="stMetricValue"]{color:#fff!important}
-.stButton>button{border-radius:10px;min-height:44px;font-weight:600}
+.stButton>button{border-radius:10px;min-height:42px;font-weight:600}
 @media(max-width:700px){.block-container{padding:.8rem .6rem 2rem}h1{font-size:1.8rem!important}}
 </style>
-''', unsafe_allow_html=True)
+""", unsafe_allow_html=True)
 
-if "authenticated" not in st.session_state:
-    st.session_state.authenticated = False
-if "paper_running" not in st.session_state:
-    st.session_state.paper_running = False
+def setting(name, default=""):
+    try:
+        value = st.secrets.get(name, default)
+    except Exception:
+        value = default
+    return value or os.getenv(name, default)
 
-if not st.session_state.authenticated:
+DATABASE_URL = setting("ADEMIDE_DATABASE_URL") or setting("DATABASE_URL")
+ADMIN_USERNAME = setting("ADEMIDE_ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = setting("ADEMIDE_ADMIN_PASSWORD")
+
+def db():
+    if not DATABASE_URL:
+        raise RuntimeError("ADEMIDE_DATABASE_URL is missing from Streamlit Community Cloud app secrets.")
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+
+def get_account():
+    with db() as conn:
+        return conn.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+
+def get_trades():
+    with db() as conn:
+        return conn.execute("SELECT * FROM paper_trades ORDER BY opened_at DESC LIMIT 100").fetchall()
+
+def get_events():
+    with db() as conn:
+        return conn.execute("SELECT created_at, level, message, details FROM worker_events ORDER BY created_at DESC LIMIT 30").fetchall()
+
+def set_paused(paused):
+    with db() as conn:
+        conn.execute(
+            "UPDATE paper_account SET paused=%s, pause_reason=%s, updated_at=now() WHERE id=1",
+            (paused, "PAUSED FROM DASHBOARD" if paused else None)
+        )
+        conn.commit()
+
+def market_snapshot():
+    exchange = ccxt.kraken({"enableRateLimit": True, "timeout": 15000})
+    rows = exchange.fetch_ohlcv("BTC/USDT", timeframe="15m", limit=120)
+    if not rows:
+        raise RuntimeError("Kraken returned no BTC/USDT candles.")
+    frame = pd.DataFrame(rows, columns=["ms","open","high","low","close","volume"])
+    frame["time"] = pd.to_datetime(frame["ms"], unit="ms", utc=True)
+    frame["EMA 9"] = frame["close"].ewm(span=9, adjust=False).mean()
+    frame["EMA 21"] = frame["close"].ewm(span=21, adjust=False).mean()
+    return frame
+
+if not st.session_state.get("authenticated"):
     st.title("ADEMIDE AI")
-    st.caption("PRIVATE BTC PAPER-TRADING WORKSPACE")
-    if setup_needed():
-        st.subheader("Create your account")
-        with st.form("create_account"):
-            username = st.text_input("Username")
-            password = st.text_input("Password", type="password")
-            confirm = st.text_input("Confirm password", type="password")
-            submitted = st.form_submit_button("Create account", use_container_width=True)
-        if submitted:
-            if not username.strip() or len(password) < 12:
-                st.error("Enter a username and a password with at least 12 characters.")
-            elif password != confirm:
-                st.error("Passwords do not match.")
-            else:
-                try:
-                    create_user(username.strip(), password)
-                    st.success("Account created. Please log in.")
-                    st.rerun()
-                except Exception:
-                    st.error("Could not create account. Username may already exist.")
-    else:
-        st.subheader("Welcome back")
-        with st.form("login"):
-            username = st.text_input("Username")
-            password = st.text_input("Password", type="password")
-            submitted = st.form_submit_button("Log in", use_container_width=True)
-        if submitted:
-            if verify_user(username.strip(), password):
-                st.session_state.authenticated = True
-                st.session_state.username = username.strip()
-                st.rerun()
-            st.error("Username or password is incorrect.")
+    st.caption("PRIVATE BTC PAPER-TRADING DASHBOARD")
+    st.info("Safe test mode · Virtual funds only · No exchange order access")
+    if not ADMIN_PASSWORD:
+        st.error("Dashboard login is not configured yet. Add ADEMIDE_ADMIN_USERNAME and ADEMIDE_ADMIN_PASSWORD to the app's Streamlit secrets.")
+        st.stop()
+    with st.form("login"):
+        username = st.text_input("Username")
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Log in", use_container_width=True)
+    if submitted:
+        good_user = hmac.compare_digest(username.strip(), str(ADMIN_USERNAME))
+        good_pass = hmac.compare_digest(password, str(ADMIN_PASSWORD))
+        if good_user and good_pass:
+            st.session_state.authenticated = True
+            st.session_state.username = username.strip()
+            st.rerun()
+        st.error("Username or password is incorrect.")
     st.stop()
 
 st.title("ADEMIDE AI")
-st.caption(f"Private trading workspace · Signed in as {st.session_state.username}")
-st.warning("SAFE TEST MODE — virtual funds only. No real exchange orders or API keys are used.")
+st.caption("Persistent paper-trading account · Signed in as " + st.session_state.username)
+st.warning("SAFE TEST MODE — virtual funds only. This dashboard cannot place real exchange orders.")
 
 with st.sidebar:
     st.subheader("Control centre")
+    st.caption("Market: BTC/USDT · 15-minute chart")
     if st.button("Log out", use_container_width=True):
-        logout()
+        st.session_state.authenticated = False
+        st.session_state.pop("username", None)
         st.rerun()
     st.divider()
-    st.markdown("**Market:** BTC/USDT · 15-minute candles")
-    risk = st.slider("Risk budget per trade (%)", 0.25, 2.0, 1.0, 0.25)
-    stop = st.slider("Stop loss (%)", 0.5, 5.0, 1.5, 0.25)
-    target = st.slider("Take profit (%)", 0.5, 10.0, 3.0, 0.25)
-    fee = st.number_input("Estimated fee per side (%)", 0.0, 1.0, 0.1, 0.01)
-    st.caption("Starting virtual balance: $1,000")
-    if st.button("Reset paper account to $1,000", use_container_width=True):
-        reset_state(1000.0)
-        st.session_state.paper_running = False
-        st.success("Paper account reset.")
-        st.rerun()
-
-state = load_state(1000.0)
-trader = PaperTrader(state, fee/100, risk/100, stop/100, target/100)
-
-left, middle, right = st.columns([1, 1, 2])
-with left:
-    if st.button("▶ Start paper trading", type="primary", use_container_width=True):
-        st.session_state.paper_running = True
-with middle:
-    if st.button("Ⅱ Pause", use_container_width=True):
-        st.session_state.paper_running = False
-with right:
-    st.write("**Status:** " + ("RUNNING · paper mode" if st.session_state.paper_running else "PAUSED"))
+    st.markdown("**Paper risk limits**")
+    st.write("Risk per trade: **0.5%**")
+    st.write("Maximum exposure: **25%**")
+    st.write("Stop loss: **1.5%**")
+    st.write("Take profit: **3%**")
+    st.write("Daily loss limit: **2%**")
+    st.write("Maximum drawdown: **6%**")
+    st.write("Maximum trades/day: **3**")
+    st.write("Cooldown: **30 minutes**")
+    st.write("Estimated fee: **0.10% per side**")
+    st.caption("These are worker-side limits, not editable dashboard sliders.")
 
 try:
-    candles = fetch_market_data("auto", "BTC/USDT", "15m")
-    price = float(candles["close"].iloc[-2])
-    signal = build_signal(candles)
-    if st.session_state.paper_running:
-        trader.manage(price, "BTC/USDT", signal)
-        save_state(state)
-    provider = candles.attrs.get("provider", "public provider")
-    pair = candles.attrs.get("market_symbol", "BTC/USDT")
-    market_note = f"Market data: {provider} ({pair}) · Last completed candle: {candles['timestamp'].iloc[-2]}"
+    account = get_account()
+    if not account:
+        st.error("The paper_account row is missing. The dashboard will not create or reset account data automatically.")
+        st.stop()
+    trades = get_trades()
+    events = get_events()
 except Exception as exc:
-    candles, price, signal = None, None, "UNAVAILABLE"
-    market_note = f"Market data unavailable: {exc}"
+    st.error("Could not connect to the ADEMIDE AI Supabase database.")
+    st.code(str(exc))
+    st.caption("Check the Streamlit app secrets and database connection string.")
+    st.stop()
 
-closed = [t for t in state["trades"] if t.get("status") == "closed"]
-wins = sum(float(t.get("pnl", 0)) > 0 for t in closed)
-realized = sum(float(t.get("pnl", 0)) for t in closed)
+left, right = st.columns([1, 1])
+with left:
+    st.metric("Worker status", "PAUSED" if account["paused"] else "ENABLED")
+with right:
+    st.metric("Latest worker signal", account["last_signal"] or "WAIT")
+
+if account["paused"]:
+    st.warning("Paper worker is paused. " + (account["pause_reason"] or "No reason recorded."))
+    if st.button("Resume paper worker", type="primary"):
+        set_paused(False)
+        st.rerun()
+else:
+    st.success("Paper worker is not paused.")
+    if st.button("Pause paper worker", type="secondary"):
+        set_paused(True)
+        st.rerun()
+
+position = account["position"]
+cash = float(account["cash"])
+initial = float(account["initial_balance"])
+price = float(account["last_price"]) if account["last_price"] is not None else None
+equity = cash + (float(position["qty"]) * price if position and price else 0)
+realized = sum(float(t["pnl"] or 0) for t in trades if t["side"] == "SELL")
+closed_count = sum(1 for t in trades if t["side"] == "SELL")
+wins = sum(1 for t in trades if t["side"] == "SELL" and float(t["pnl"] or 0) > 0)
 
 a,b,c,d = st.columns(4)
-a.metric("Virtual cash", f"${state['cash']:,.2f}")
-b.metric("BTC market price", f"${price:,.2f}" if price else "—")
-c.metric("Current signal", signal)
-d.metric("Closed-trade win rate", f"{wins/len(closed)*100:.1f}%" if closed else "—")
-st.caption(market_note)
+a.metric("Virtual equity", f"${equity:,.2f}")
+b.metric("Available cash", f"${cash:,.2f}")
+c.metric("BTC market price", f"${price:,.2f}" if price else "—")
+d.metric("Closed-trade win rate", f"{wins/closed_count*100:.1f}%" if closed_count else "—")
 
-if candles is not None:
-    st.subheader("Bitcoin market")
-    st.line_chart(candles.iloc[:-1].tail(100).set_index("timestamp")[["close", "ema_fast", "ema_slow"]])
-    st.caption("EMA 9/21 crossover with RSI confirmation. Decisions use completed 15-minute candles.")
+st.caption("Initial virtual balance: $%.2f · Last worker check: %s" % (
+    initial, account["last_check"].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    if account["last_check"] else "Not yet recorded"
+))
 
-if state.get("position"):
-    pos = state["position"]
+if position:
     st.subheader("Open simulated BTC position")
     p1,p2,p3 = st.columns(3)
-    p1.metric("Entry price", f"${pos['entry']:,.2f}")
-    p2.metric("Stop loss", f"${pos['stop']:,.2f}")
-    p3.metric("Take profit", f"${pos['target']:,.2f}")
-
-st.subheader("Performance")
-p1,p2,p3 = st.columns(3)
-p1.metric("Closed trades", len(closed))
-p2.metric("Realized P/L after estimated fees", f"${realized:,.4f}")
-p3.metric("Starting virtual balance", f"${state['initial_balance']:,.2f}")
-
-st.subheader("Trade journal")
-if state["trades"]:
-    st.dataframe(pd.DataFrame(state["trades"]).iloc[::-1], use_container_width=True, hide_index=True)
+    p1.metric("Entry price", f"${float(position['entry']):,.2f}")
+    p2.metric("Stop loss", f"${float(position['stop']):,.2f}")
+    p3.metric("Take profit", f"${float(position['target']):,.2f}")
 else:
-    st.info("No simulated trades yet. ADEMIDE waits when entry conditions are not met.")
+    st.info("No open simulated BTC position.")
 
-st.info("The $1,000 balance is virtual. This is paper trading, not a 24/7 background service or a trained AI model. Do not add exchange API keys.")
+st.subheader("Bitcoin market · 15-minute candles")
+try:
+    frame = market_snapshot()
+    st.line_chart(frame.set_index("time")[["close","EMA 9","EMA 21"]].tail(100))
+    st.caption("Public Kraken market data. Strategy uses EMA 9/21 and RSI confirmation on completed candles.")
+except Exception as exc:
+    st.warning("Live chart temporarily unavailable: " + str(exc))
+
+st.subheader("Paper trade journal")
+if trades:
+    display = []
+    for trade in trades:
+        display.append({
+            "Time (UTC)": trade["opened_at"],
+            "Side": trade["side"],
+            "Entry": float(trade["entry_price"]),
+            "Exit": float(trade["exit_price"]) if trade["exit_price"] is not None else None,
+            "Quantity": float(trade["qty"]),
+            "P/L": float(trade["pnl"]),
+            "Reason": trade["reason"],
+            "Status": "CLOSED" if trade["closed_at"] else "OPEN"
+        })
+    st.dataframe(pd.DataFrame(display), use_container_width=True, hide_index=True)
+else:
+    st.info("No simulated trades recorded yet. The system waits when entry conditions are not met.")
+
+st.subheader("Worker activity")
+if events:
+    event_rows = [{"Time (UTC)": e["created_at"], "Level": e["level"], "Event": e["message"]} for e in events]
+    st.dataframe(pd.DataFrame(event_rows), use_container_width=True, hide_index=True)
+else:
+    st.info("No worker events recorded yet.")
+
+st.info("The dashboard reads the same Supabase account used by the background worker. A 15-minute scheduled GitHub job is not continuous monitoring; new trade entries remain disabled in that schedule. Do not add exchange API keys or real funds.")
