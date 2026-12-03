@@ -33,9 +33,20 @@ def setting(name, default=""):
 
 DATABASE_URL = setting("ADEMIDE_DATABASE_URL") or setting("DATABASE_URL")
 
-# Supabase shared Session Pooler requires the project-scoped Postgres username.
+# Always enforce the project-scoped username for this Supabase shared Session Pooler.
+# Keep the saved password and host intact; never display the password.
+from urllib.parse import urlsplit, urlunsplit, quote, unquote
+
 if DATABASE_URL and "pooler.supabase.com" in DATABASE_URL:
-    DATABASE_URL = DATABASE_URL.replace("://postgres:", "://postgres.qlevkecbznfdmuxybhuc:", 1)
+    _parts = urlsplit(DATABASE_URL)
+    _password = _parts.password or ""
+    _userinfo = "postgres.qlevkecbznfdmuxybhuc"
+    if _password:
+        _userinfo += ":" + quote(unquote(_password), safe="")
+    _netloc = _userinfo + "@" + _parts.hostname
+    if _parts.port:
+        _netloc += ":" + str(_parts.port)
+    DATABASE_URL = urlunsplit((_parts.scheme, _netloc, _parts.path, _parts.query, _parts.fragment))
 ADMIN_USERNAME = setting("ADEMIDE_ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = setting("ADEMIDE_ADMIN_PASSWORD")
 
