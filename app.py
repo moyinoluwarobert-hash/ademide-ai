@@ -32,6 +32,10 @@ def setting(name, default=""):
     return value or os.getenv(name, default)
 
 DATABASE_URL = setting("ADEMIDE_DATABASE_URL") or setting("DATABASE_URL")
+
+# Supabase shared Session Pooler requires the project-scoped Postgres username.
+if DATABASE_URL and "pooler.supabase.com" in DATABASE_URL:
+    DATABASE_URL = DATABASE_URL.replace("://postgres:", "://postgres.qlevkecbznfdmuxybhuc:", 1)
 ADMIN_USERNAME = setting("ADEMIDE_ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = setting("ADEMIDE_ADMIN_PASSWORD")
 
