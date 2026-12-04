@@ -47,6 +47,18 @@ if DATABASE_URL and "pooler.supabase.com" in DATABASE_URL:
     if _parts.port:
         _netloc += ":" + str(_parts.port)
     DATABASE_URL = urlunsplit((_parts.scheme, _netloc, _parts.path, _parts.query, _parts.fragment))
+# Safe deployment diagnostics: expose only host, port, database, and username (never credentials).
+try:
+    _db_parts = urlsplit(DATABASE_URL) if DATABASE_URL else None
+    DB_DIAGNOSTIC = (
+        f"{_db_parts.username or '(no username)'}@{_db_parts.hostname or '(no host)'}:"
+        f"{_db_parts.port or 5432}/{(_db_parts.path or '/postgres').lstrip('/')}"
+    ) if _db_parts else "not configured"
+except Exception:
+    DB_DIAGNOSTIC = "connection string could not be parsed"
+
+APP_BUILD = "pooler-user-fix-diagnostic-2026-12-04"
+
 ADMIN_USERNAME = setting("ADEMIDE_ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = setting("ADEMIDE_ADMIN_PASSWORD")
 
@@ -108,7 +120,7 @@ if not st.session_state.get("authenticated"):
     st.stop()
 
 st.title("ADEMIDE AI")
-st.caption("Persistent paper-trading account · Signed in as " + st.session_state.username)
+st.caption("Persistent paper-trading account · Signed in as " + st.session_state.username)\nst.caption(f"Build: {APP_BUILD} · Database target: {DB_DIAGNOSTIC}")
 st.warning("SAFE TEST MODE — virtual funds only. This dashboard cannot place real exchange orders.")
 
 with st.sidebar:
@@ -141,7 +153,7 @@ try:
 except Exception as exc:
     st.error("Could not connect to the ADEMIDE AI Supabase database.")
     st.code(str(exc))
-    st.caption("Check the Streamlit app secrets and database connection string.")
+    st.caption(f"Build: {APP_BUILD} · Database target: {DB_DIAGNOSTIC}")\n    st.caption("The password is never displayed. If this build marker is absent after redeploy, Streamlit is running an older commit.")
     st.stop()
 
 left, right = st.columns([1, 1])
