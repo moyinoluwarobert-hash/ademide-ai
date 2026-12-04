@@ -1,0 +1,14 @@
+services:
+  - type: worker
+    name: ademide-paper-worker
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: POLL_SECONDS
+        value: "60"
