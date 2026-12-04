@@ -120,7 +120,8 @@ if not st.session_state.get("authenticated"):
     st.stop()
 
 st.title("ADEMIDE AI")
-st.caption("Persistent paper-trading account · Signed in as " + st.session_state.username)\nst.caption(f"Build: {APP_BUILD} · Database target: {DB_DIAGNOSTIC}")
+st.caption("Persistent paper-trading account · Signed in as " + st.session_state.username)
+st.caption(f"Build: {APP_BUILD} · Database target: {DB_DIAGNOSTIC}")
 st.warning("SAFE TEST MODE — virtual funds only. This dashboard cannot place real exchange orders.")
 
 with st.sidebar:
