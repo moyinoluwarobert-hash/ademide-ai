@@ -154,7 +154,8 @@ try:
 except Exception as exc:
     st.error("Could not connect to the ADEMIDE AI Supabase database.")
     st.code(str(exc))
-    st.caption(f"Build: {APP_BUILD} · Database target: {DB_DIAGNOSTIC}")\n    st.caption("The password is never displayed. If this build marker is absent after redeploy, Streamlit is running an older commit.")
+    st.caption(f"Build: {APP_BUILD} · Database target: {DB_DIAGNOSTIC}")
+    st.caption("The password is never displayed. If this build marker is absent after redeploy, Streamlit is running an older commit.")
     st.stop()
 
 left, right = st.columns([1, 1])
